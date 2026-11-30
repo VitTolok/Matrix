@@ -17,7 +17,14 @@ int main() {
   auto m3 = MatrixTView(m);
   auto m4 = MatrixTView(m2);
 
-  auto t = MatrixVStack(m4, m4, m4, m4);
+  auto vec = Vector{1, 2, 3};
+  // auto mat = Matrix{1, 2, 3};
+
+  using matrix_implementation_detail::T;
+
+  std::println("{}", ((vec ^ T) * vec)[0, 0]);
+
+  auto t = MatrixHStack(m4, vec);
   // std::println(std::define_static_string(std::meta::display_string_of(^^decltype(t))));
   for (size_t row = 0; row < t.Rows(); row++) {
     for (size_t col = 0; col < t.Columns(); col++) {

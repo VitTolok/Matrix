@@ -3,6 +3,7 @@
 #include <compare>
 #include <concepts>
 #include <cstddef>
+#include <format>
 #include <iterator>
 #include <mdspan>
 #include <new>
@@ -281,10 +282,12 @@ class Matrix {
     }
     storage_ = std::move(vec);
   }
-  inline constexpr explicit Matrix(Extents ext, Numeric value = Numeric{})
-    requires(!kIsStatic)
-      : storage_{}, extents_{ext} {
-    storage_.resize(TotalSize(ext), value);
+  inline constexpr explicit Matrix(Extents ext, Numeric value = Numeric{}) : storage_{}, extents_{ext} {
+    if constexpr (!kIsStatic) {
+      storage_.resize(TotalSize(ext), value);
+    } else {
+      storage_.fill(value);
+    }
   }
   inline constexpr explicit Matrix(Numeric value = Numeric{})
     requires(kIsStatic)
@@ -509,6 +512,16 @@ template <ConstMatrixLike View>
   return TransposedMatrixType<View>{MatrixTView(view)};
 }
 
+struct TransposedTagType {};
+
+// NOLINTNEXTLINE(readability-identifier-naming)
+inline constexpr TransposedTagType T{};
+
+template <ConstMatrixLike M>
+inline constexpr auto operator^(const M &m, TransposedTagType) noexcept {
+  return MatrixTView(m);
+}
+
 template <BaseMatrixLike... Mat, typename Numeric = std::common_type_t<MatNumericType<Mat>...>>
 [[nodiscard]] inline constexpr auto MatrixVStack(Mat &&...ms)
     -> Matrix<Numeric, VStackExtentsType<MatExtentsType<Mat>...>>
@@ -568,9 +581,6 @@ template <ConstMatrixLike View1, ConstMatrixLike View2>
 /* checks if all the corresponding elements in the matrices are ordered as required
 
 returns false if extents don't match
-
-through negation can be used to check unstrict relationships like <= and >= for all elements
-provided you guarantee matching extents
 */
 template <ConstMatrixLike View1, ConstMatrixLike View2>
   requires std::three_way_comparable_with<typename View1::NumericType, typename View2::NumericType>
@@ -587,6 +597,52 @@ template <ConstMatrixLike View1, ConstMatrixLike View2>
     return CacheLineWaltz(a, b, [&ord](const auto &ai, const auto &bi) {
       const auto cmp = ai <=> bi;
       return cmp == ord;
+    });
+  }
+}
+/* checks if all the corresponding elements in the matrices are ordered (no std::partial_ordering::unordered)
+AND the ordering is never the same as the one provided.
+
+returns false if extents don't match
+*/
+template <ConstMatrixLike View1, ConstMatrixLike View2>
+  requires std::three_way_comparable_with<typename View1::NumericType, typename View2::NumericType>
+[[nodiscard]] inline constexpr bool MatrixCompareNot(
+    const View1 &a, const View2 &b,
+    const std::partial_ordering ord) noexcept(noexcept(std::declval<const MatNumericType<View1> &>() <=>
+                                                       std::declval<const MatNumericType<View2> &>())) {
+  if constexpr (!MatrixExtentsStaticCompatible<MatExtentsType<View1>, MatExtentsType<View2>>) {
+    return false;
+  } else {
+    if (a.GetExtents() != b.GetExtents()) {
+      return false;
+    }
+    return CacheLineWaltz(a, b, [&ord](const auto &ai, const auto &bi) {
+      const auto cmp = ai <=> bi;
+      return (cmp != std::partial_ordering::unordered) && (cmp != ord);
+    });
+  }
+}
+
+/* checks if any pair of the corresponding elements in the matrices are ordered as required
+
+returns false if extents don't match
+*/
+template <ConstMatrixLike View1, ConstMatrixLike View2>
+  requires std::three_way_comparable_with<typename View1::NumericType, typename View2::NumericType>
+[[nodiscard]] inline constexpr bool MatrixCompareHas(
+    const View1 &a, const View2 &b,
+    const std::partial_ordering ord) noexcept(noexcept(std::declval<const MatNumericType<View1> &>() <=>
+                                                       std::declval<const MatNumericType<View2> &>())) {
+  if constexpr (!MatrixExtentsStaticCompatible<MatExtentsType<View1>, MatExtentsType<View2>>) {
+    return false;
+  } else {
+    if (a.GetExtents() != b.GetExtents()) {
+      return false;
+    }
+    return !CacheLineWaltz(a, b, [&ord](const auto &ai, const auto &bi) {
+      const auto cmp = ai <=> bi;
+      return cmp != ord;
     });
   }
 }
@@ -610,8 +666,64 @@ inline constexpr Mat1 &operator-=(Mat1 &a,
   return a;
 }
 
+template <typename Extents1, typename Extents2>
+concept MatrixExtentsMultipliable =
+    Extents<Extents1> && Extents<Extents2> &&
+    (Extents1::static_extent(1) == Extents2::static_extent(0) || Extents1::static_extent(1) == std::dynamic_extent ||
+     Extents2::static_extent(0) == std::dynamic_extent);
+
+template <Extents Extents1, Extents Extents2>
+  requires MatrixExtentsMultipliable<Extents1, Extents2>
+using MatrixProductExtentsType =
+    std::extents<std::common_type_t<typename Extents1::index_type, typename Extents2::index_type>,
+                 Extents1::static_extent(0), Extents2::static_extent(1)>;
+
+template <Extents Extents1, Extents Extents2>
+  requires MatrixExtentsMultipliable<Extents1, Extents2>
+inline constexpr MatrixProductExtentsType<Extents1, Extents2> MatrixProductExtents(
+    Extents1 ext1, Extents2 ext2) noexcept(Extents1::static_extent(1) != std::dynamic_extent &&
+                                           Extents2::static_extent(0) != std::dynamic_extent) {
+  if constexpr (Extents1::static_extent(1) == std::dynamic_extent ||
+                Extents2::static_extent(0) == std::dynamic_extent) {
+    if (ext1.extent(1) != ext2.extent(0)) {
+      throw std::invalid_argument(
+          std::format("the left matrix must have the same number of columns as the right rows ({} != {})",
+                      ext1.extent(1), ext2.extent(0)));
+    }
+  }
+  return MatrixProductExtentsType<Extents1, Extents2>{ext1.extent(0), ext2.extent(1)};
+}
+
+template <ConstMatrixLike Mat1, ConstMatrixLike Mat2>
+  requires(MatrixExtentsMultipliable<MatExtentsType<Mat1>, MatExtentsType<Mat2>> &&
+           requires { typename std::common_type_t<MatNumericType<Mat1>, MatNumericType<Mat2>>; })
+inline constexpr Matrix<std::common_type_t<MatNumericType<Mat1>, MatNumericType<Mat2>>,
+                        MatrixProductExtentsType<MatExtentsType<Mat1>, MatExtentsType<Mat2>>>
+operator*(const Mat1 &m1, const Mat2 &m2) noexcept(ExtentsIsFullStatic<MatExtentsType<Mat1>> &&
+                                                   ExtentsIsFullStatic<MatExtentsType<Mat2>>) {
+  using ReturnType = Matrix<std::common_type_t<MatNumericType<Mat1>, MatNumericType<Mat2>>,
+                            MatrixProductExtentsType<MatExtentsType<Mat1>, MatExtentsType<Mat2>>>;
+  ReturnType result{MatrixProductExtents(m1.GetExtents(), m2.GetExtents())};
+  for (auto row = MatIndexType<ReturnType>{0}; row != result.Rows(); ++row) {
+    for (auto col = MatIndexType<ReturnType>{0}; col != result.Columns(); ++col) {
+      for (auto k = MatIndexType<ReturnType>{0}; k != m1.Columns(); ++k) {
+        result[row, col] += m1[row, k] * m2[k, col];
+      }
+    }
+  }
+  return result;
+}
+
+template <typename First, typename... Args>
+Matrix(First &&, Args &&...) -> Matrix<std::remove_cvref_t<First>, std::extents<size_t, 1 + sizeof...(Args), 1>>;
+
 }  // namespace matrix_implementation_detail
 using matrix_implementation_detail::Matrix;
 using matrix_implementation_detail::MatrixCompare;
+using matrix_implementation_detail::MatrixCompareHas;
+using matrix_implementation_detail::MatrixCompareNot;
 using matrix_implementation_detail::MatrixTCopy;
 using matrix_implementation_detail::MatrixVStack;
+
+template <typename Numeric, size_t Dimensions = std::dynamic_extent, typename IndexType = size_t>
+using Vector = Matrix<Numeric, std::extents<IndexType, Dimensions, 1>>;
