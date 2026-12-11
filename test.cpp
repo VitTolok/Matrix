@@ -24,7 +24,7 @@ int main() {
 
   std::println("{}", ((vec ^ T) * vec)[0, 0]);
 
-  auto t = MatrixHStack(m4, vec);
+  auto t = vec - vec;
   // std::println(std::define_static_string(std::meta::display_string_of(^^decltype(t))));
   for (size_t row = 0; row < t.Rows(); row++) {
     for (size_t col = 0; col < t.Columns(); col++) {

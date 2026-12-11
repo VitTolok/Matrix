@@ -666,6 +666,32 @@ inline constexpr Mat1 &operator-=(Mat1 &a,
   return a;
 }
 
+template <Extents A, Extents B>
+using DerivedExtentsType = std::extents<std::common_type_t<typename A::index_type, typename B::index_type>,
+                                        std::min(A::static_extent(0), B::static_extent(0)),
+                                        std::min(A::static_extent(1), B::static_extent(1))>;
+template <BaseMatrixLike A, BaseMatrixLike B>
+using MatDerivedExtentsType = DerivedExtentsType<MatExtentsType<A>, MatExtentsType<B>>;
+template <BaseMatrixLike A, BaseMatrixLike B>
+using MatCommonNumericType = std::common_type_t<MatNumericType<A>, MatNumericType<B>>;
+
+template <BaseMatrixLike Mat1, BaseMatrixLike Mat2>
+  requires(ConstMatrixLike<Mat2> || MovableMatrixLike<Mat2>) && (ConstMatrixLike<Mat2> || MovableMatrixLike<Mat2>)
+[[nodiscard]] inline constexpr auto operator+(Mat1 &&a, Mat2 &&b) noexcept(
+    noexcept(EnforceSameExtents(a.GetExtents(), b.GetExtents())) && noexcept(a[0, 0] + std::forward<Mat2>(b)[0, 0])) {
+  auto m = Matrix<MatCommonNumericType<Mat1, Mat2>, MatDerivedExtentsType<Mat1, Mat2>>{std::forward<Mat1>(a)};
+  m += std::forward<Mat2>(b);
+  return m;
+}
+template <BaseMatrixLike Mat1, BaseMatrixLike Mat2>
+  requires(ConstMatrixLike<Mat2> || MovableMatrixLike<Mat2>) && (ConstMatrixLike<Mat2> || MovableMatrixLike<Mat2>)
+[[nodiscard]] inline constexpr auto operator-(Mat1 &&a, Mat2 &&b) noexcept(
+    noexcept(EnforceSameExtents(a.GetExtents(), b.GetExtents())) && noexcept(a[0, 0] - std::forward<Mat2>(b)[0, 0])) {
+  auto m = Matrix<MatCommonNumericType<Mat1, Mat2>, MatDerivedExtentsType<Mat1, Mat2>>{std::forward<Mat1>(a)};
+  m -= std::forward<Mat2>(b);
+  return m;
+}
+
 template <typename Extents1, typename Extents2>
 concept MatrixExtentsMultipliable =
     Extents<Extents1> && Extents<Extents2> &&
